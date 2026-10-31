@@ -1,0 +1,33 @@
+# Producción en el VPS: PostgreSQL + API.
+# Copia .env.example a .env, completa los valores y levanta con: docker compose up -d --build
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mis_gastos
+      POSTGRES_USER: mis_gastos
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?define POSTGRES_PASSWORD en .env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mis_gastos -d mis_gastos"]
+      interval: 5s
+      retries: 10
+
+  api:
+    build: .
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://mis_gastos:${POSTGRES_PASSWORD}@db:5432/mis_gastos?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:?define JWT_SECRET en .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+    ports:
+      # Pon tu proxy con HTTPS delante de este puerto
+      - "${API_PORT:-8081}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  db-data:

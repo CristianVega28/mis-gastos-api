@@ -1,0 +1,11 @@
+# secretos
+.env
+.env*.local
+
+# binarios
+/api
+/bin/
+*.exe
+
+# macOS
+.DS_Store
