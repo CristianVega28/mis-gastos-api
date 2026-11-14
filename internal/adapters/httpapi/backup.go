@@ -11,7 +11,9 @@ import (
 // Formato del archivo de respaldo. Es el mismo que exportaba la app cuando los
 // datos vivían en el dispositivo (versiones 1–3), así se pueden subir esos respaldos.
 
-const backupVersion = 3
+// La versión 4 añade monedas, ingresos con tipo y pagos de tarjeta.
+// La versión 5 añade los ingresos guardados para un pago.
+const backupVersion = 5
 
 type backupFile struct {
 	App        string     `json:"app"`
@@ -89,6 +91,9 @@ type backupAccount struct {
 	Color               string   `json:"color"`
 	InitialBalanceCents int64    `json:"initialBalanceCents"`
 	CreatedAt           flexTime `json:"createdAt"`
+	// Desde la versión 4.
+	Currency               string `json:"currency"`
+	InitialBalanceUsdCents int64  `json:"initialBalanceUsdCents"`
 }
 
 type backupDated struct {
@@ -97,6 +102,19 @@ type backupDated struct {
 	AmountCents int64   `json:"amountCents"`
 	Date        string  `json:"date"`
 	Note        *string `json:"note"`
+	// Desde la versión 4.
+	Kind            string `json:"kind"`
+	Title           string `json:"title"`
+	Source          string `json:"source"`
+	Currency        string `json:"currency"`
+	FromAccountID   *int64 `json:"fromAccountId"`
+	FromAmountCents *int64 `json:"fromAmountCents"`
+	// Desde la versión 5.
+	ReserveStatus             string  `json:"reserveStatus"`
+	ReserveDueDate            *string `json:"reserveDueDate"`
+	ReserveCategoryID         *int64  `json:"reserveCategoryId"`
+	ReserveScheduledPaymentID *int64  `json:"reserveScheduledPaymentId"`
+	ReserveExpenseID          *int64  `json:"reserveExpenseId"`
 }
 
 type backupScheduled struct {
@@ -121,6 +139,10 @@ type backupExpense struct {
 	IsRecurring        flexBool `json:"isRecurring"`
 	ScheduledPaymentID *int64   `json:"scheduledPaymentId"`
 	CreatedAt          flexTime `json:"createdAt"`
+	// Desde la versión 4.
+	Currency string `json:"currency"`
+	// Desde la versión 5.
+	FromReserve flexBool `json:"fromReserve"`
 }
 
 type backupSplit struct {
@@ -174,23 +196,95 @@ func (f *backupFile) toDomain() (*domain.Backup, error) {
 			ID: c.ID, Name: c.Name, Icon: c.Icon, Color: c.Color, CreatedAt: time.Time(c.CreatedAt),
 		})
 	}
+	// Los respaldos anteriores a la versión 4 no traen monedas: todo queda en
+	// soles, igual que al migrar la base (ver postgres.backfillCurrencies).
+	legacy := f.Version < 4
+	currency := func(s string) (domain.Currency, error) {
+		if s == "" {
+			return domain.CurrencyPEN, nil
+		}
+		if c := domain.Currency(s); c.Valid() {
+			return c, nil
+		}
+		return "", invalidBackup("moneda " + s)
+	}
+	credit := map[int64]bool{}
+
 	for _, a := range d.Accounts {
 		t := domain.AccountType(a.Type)
 		if !t.Valid() {
 			return nil, invalidBackup("tipo de cuenta " + a.Type)
 		}
-		b.Accounts = append(b.Accounts, domain.Account{
-			ID: a.ID, Name: a.Name, Type: t, Color: a.Color,
+		cur, err := currency(a.Currency)
+		if err != nil {
+			return nil, err
+		}
+		acc := domain.Account{
+			ID: a.ID, Name: a.Name, Type: t, Color: a.Color, Currency: cur,
 			InitialBalanceCents: a.InitialBalanceCents, CreatedAt: time.Time(a.CreatedAt),
-		})
+		}
+		if acc.IsCredit() {
+			credit[a.ID] = true
+			acc.Currency, acc.InitialBalanceUsdCents = domain.CurrencyPEN, a.InitialBalanceUsdCents
+			if legacy {
+				// Guardaban el cupo disponible; ahora, la deuda inicial.
+				acc.InitialBalanceCents = 0
+			}
+		}
+		b.Accounts = append(b.Accounts, acc)
 	}
 	for _, x := range d.AccountDeposits {
 		if err := date(x.Date); err != nil {
 			return nil, err
 		}
-		b.AccountDeposits = append(b.AccountDeposits, domain.AccountDeposit{
-			ID: x.ID, AccountID: x.AccountID, AmountCents: x.AmountCents, Date: x.Date, Note: x.Note,
-		})
+		cur, err := currency(x.Currency)
+		if err != nil {
+			return nil, err
+		}
+		dep := domain.AccountDeposit{
+			ID: x.ID, AccountID: x.AccountID, Kind: domain.DepositKind(x.Kind), Title: x.Title, Source: x.Source,
+			AmountCents: x.AmountCents, Currency: cur, Date: x.Date, Note: x.Note,
+			FromAccountID: x.FromAccountID, FromAmountCents: x.FromAmountCents,
+			ReserveStatus: domain.ReserveStatus(x.ReserveStatus), ReserveDueDate: x.ReserveDueDate,
+			ReserveCategoryID: x.ReserveCategoryID, ReserveScheduledPaymentID: x.ReserveScheduledPaymentID,
+			ReserveExpenseID: x.ReserveExpenseID,
+		}
+		if !dep.ReserveStatus.Valid() {
+			return nil, invalidBackup("estado de guardado " + x.ReserveStatus)
+		}
+		if err := domain.ValidateOptionalDate("reserveDueDate", dep.ReserveDueDate); err != nil {
+			return nil, err
+		}
+		if dep.ReserveStatus == domain.ReservePending && dep.ReserveDueDate == nil {
+			return nil, invalidBackup("ingreso guardado sin fecha")
+		}
+		if dep.Kind == "" {
+			// Sin tipo: los depósitos de una tarjeta eran pagos; el resto,
+			// ingresos cuyo nombre era la nota.
+			if credit[x.AccountID] {
+				dep.Kind, dep.Title = domain.DepositCardPayment, "Pago de tarjeta"
+				if note := domain.CleanNote(x.Note); note != nil && *note == dep.Title {
+					dep.Note = nil
+				}
+			} else {
+				dep.Kind, dep.Title, dep.Note = domain.DepositIncome, "Depósito", nil
+				if note := domain.CleanNote(x.Note); note != nil {
+					dep.Title = *note
+				}
+			}
+		}
+		if !dep.Kind.Valid() {
+			return nil, invalidBackup("tipo de ingreso " + x.Kind)
+		}
+		if dep.Source == "" {
+			dep.Source = "other"
+		}
+		// Un pago con origen siempre dice cuánto bajó la cuenta.
+		if dep.FromAccountID != nil && dep.FromAmountCents == nil {
+			amount := dep.AmountCents
+			dep.FromAmountCents = &amount
+		}
+		b.AccountDeposits = append(b.AccountDeposits, dep)
 	}
 	for _, s := range d.ScheduledPayments {
 		if s.DayOfMonth < 1 || s.DayOfMonth > 31 {
@@ -205,10 +299,14 @@ func (f *backupFile) toDomain() (*domain.Backup, error) {
 		if err := date(e.Date); err != nil {
 			return nil, err
 		}
+		cur, err := currency(e.Currency)
+		if err != nil {
+			return nil, err
+		}
 		b.Expenses = append(b.Expenses, domain.Expense{
-			ID: e.ID, Title: e.Title, AmountCents: e.AmountCents, Date: e.Date,
+			ID: e.ID, Title: e.Title, AmountCents: e.AmountCents, Currency: cur, Date: e.Date,
 			CategoryID: e.CategoryID, AccountID: e.AccountID, Note: e.Note, IsRecurring: bool(e.IsRecurring),
-			ScheduledPaymentID: e.ScheduledPaymentID, CreatedAt: time.Time(e.CreatedAt),
+			ScheduledPaymentID: e.ScheduledPaymentID, FromReserve: bool(e.FromReserve), CreatedAt: time.Time(e.CreatedAt),
 		})
 	}
 	for _, s := range d.ExpenseSplits {

@@ -15,23 +15,44 @@ type ExpenseView struct {
 }
 
 type AccountSummary struct {
-	ID                  int64       `json:"id"`
-	Name                string      `json:"name"`
-	Type                AccountType `json:"type"`
-	Color               string      `json:"color"`
-	InitialBalanceCents int64       `json:"initialBalanceCents"`
-	// Saldo actual. En tarjetas de crédito, el cupo disponible.
+	ID                     int64       `json:"id"`
+	Name                   string      `json:"name"`
+	Type                   AccountType `json:"type"`
+	Color                  string      `json:"color"`
+	Currency               Currency    `json:"currency"`
+	InitialBalanceCents    int64       `json:"initialBalanceCents"`
+	InitialBalanceUsdCents int64       `json:"initialBalanceUsdCents"`
+	// Saldo actual en la moneda de la cuenta. En tarjetas de crédito es la
+	// deuda en soles, en negativo.
 	Balance int64 `json:"balance"`
-	// Gastado desde la cuenta en el mes consultado.
+	// Solo tarjetas de crédito: deuda en dólares, en negativo.
+	BalanceUsd int64 `json:"balanceUsd"`
+	// Gastado desde la cuenta en el mes consultado (en tarjetas, en soles).
 	MonthSpent int64 `json:"monthSpent"`
+	// Solo tarjetas de crédito: gastado en dólares en el mes consultado.
+	MonthSpentUsd int64 `json:"monthSpentUsd"`
 	// Último gasto cargado a la cuenta, para sugerirla por defecto.
 	LastExpenseID *int64 `json:"lastExpenseId"`
+	// Dinero guardado para pagos que aún no salen: está en el saldo pero no disponible.
+	Reserved int64 `json:"reserved"`
+	// Con movimientos ya no se puede cambiar la moneda de la cuenta.
+	HasMovements bool `json:"hasMovements"`
+}
+
+// DepositView es un ingreso o pago de tarjeta con sus cuentas.
+type DepositView struct {
+	AccountDeposit
+	Account     *Account `json:"account"`
+	FromAccount *Account `json:"fromAccount"`
 }
 
 type AccountDetail struct {
-	Account  AccountSummary   `json:"account"`
-	Expenses []ExpenseView    `json:"expenses"`
-	Deposits []AccountDeposit `json:"deposits"`
+	Account  AccountSummary `json:"account"`
+	Expenses []ExpenseView  `json:"expenses"`
+	// Dinero que entró a la cuenta: ingresos y pagos recibidos (tarjetas).
+	Deposits []DepositView `json:"deposits"`
+	// Pagos de tarjeta que salieron de esta cuenta.
+	Outgoing []DepositView `json:"outgoing"`
 }
 
 type MonthTotal struct {
@@ -63,8 +84,10 @@ type PersonBalance struct {
 	Color string  `json:"color"`
 	Phone *string `json:"phone"`
 	IsMe  bool    `json:"isMe"`
-	// Partes de gastos asignadas y no pagadas (te deben).
+	// Partes de gastos en soles asignadas y no pagadas (te deben).
 	PendingSplits int64 `json:"pendingSplits"`
+	// Lo mismo para gastos en dólares.
+	PendingSplitsUsd int64 `json:"pendingSplitsUsd"`
 	// Deudas "me debe" pendientes.
 	OwesMe int64 `json:"owesMe"`
 	// Deudas "le debo" pendientes.
@@ -72,15 +95,16 @@ type PersonBalance struct {
 }
 
 type PersonSplitRow struct {
-	ID            int64   `json:"id"`
-	AmountCents   int64   `json:"amountCents"`
-	Paid          bool    `json:"paid"`
-	ExpenseID     int64   `json:"expenseId"`
-	Title         string  `json:"title"`
-	Date          string  `json:"date"`
-	TotalCents    int64   `json:"totalCents"`
-	CategoryIcon  *string `json:"categoryIcon"`
-	CategoryColor *string `json:"categoryColor"`
+	ID            int64    `json:"id"`
+	AmountCents   int64    `json:"amountCents"`
+	Paid          bool     `json:"paid"`
+	ExpenseID     int64    `json:"expenseId"`
+	Title         string   `json:"title"`
+	Currency      Currency `json:"currency"`
+	Date          string   `json:"date"`
+	TotalCents    int64    `json:"totalCents"`
+	CategoryIcon  *string  `json:"categoryIcon"`
+	CategoryColor *string  `json:"categoryColor"`
 }
 
 type DebtRow struct {

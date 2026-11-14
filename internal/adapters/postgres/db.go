@@ -53,8 +53,39 @@ func (s *Store) Migrate() error {
 	); err != nil {
 		return fmt.Errorf("migrar: %w", err)
 	}
+	if err := s.backfillCurrencies(); err != nil {
+		return fmt.Errorf("migrar monedas: %w", err)
+	}
 	// Un solo "Yo" por usuario.
 	return s.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_people_one_me ON people (user_id) WHERE is_me`).Error
+}
+
+// backfillCurrencies completa los datos anteriores a las monedas. Las filas
+// pendientes se reconocen por su marca vacía (currency o kind = ”), así que
+// repetirlo no cambia nada.
+func (s *Store) backfillCurrencies() error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		// Los depósitos se clasifican antes de tocar las cuentas: los de una
+		// tarjeta eran pagos; el resto, ingresos cuyo nombre era la nota.
+		if err := tx.Exec(`
+UPDATE account_deposits d
+SET kind = CASE WHEN a.type = 'credit' THEN 'card_payment' ELSE 'income' END,
+    title = CASE WHEN a.type = 'credit' THEN 'Pago de tarjeta'
+                 ELSE COALESCE(NULLIF(btrim(d.note), ''), 'Depósito') END,
+    note = CASE WHEN a.type = 'credit' AND btrim(COALESCE(d.note, '')) <> 'Pago de tarjeta' THEN d.note END
+FROM accounts a
+WHERE a.id = d.account_id AND d.kind = ''`).Error; err != nil {
+			return err
+		}
+		// Todo lo anterior queda en soles. Las tarjetas guardaban el cupo
+		// disponible; ahora guardan la deuda inicial, que parte en 0: la deuda
+		// queda en consumos − pagos ya registrados.
+		return tx.Exec(`
+UPDATE accounts
+SET currency = 'PEN',
+    initial_balance_cents = CASE WHEN type = 'credit' THEN 0 ELSE initial_balance_cents END
+WHERE currency = ''`).Error
+	})
 }
 
 func (s *Store) Ping(ctx context.Context) error {

@@ -53,10 +53,44 @@ type CategoryService interface {
 }
 
 type AccountInput struct {
-	Name                string
-	Type                domain.AccountType
-	Color               string
+	Name  string
+	Type  domain.AccountType
+	Color string
+	// Vacía al editar = se conserva la de la cuenta. Las tarjetas siempre guardan PEN.
+	Currency            domain.Currency
 	InitialBalanceCents int64
+	// Solo tarjetas de crédito.
+	InitialBalanceUsdCents int64
+}
+
+type IncomeInput struct {
+	AccountID   int64
+	Title       string
+	Source      string
+	AmountCents int64
+	// Solo se usa si la cuenta es una tarjeta de crédito: qué deuda baja.
+	Currency domain.Currency
+	Date     string
+	Note     *string
+	// Guardar para un pago (solo cuentas de ahorro): el día ReserveDueDate se
+	// registra solo como gasto desde la cuenta.
+	Reserve                   bool
+	ReserveDueDate            *string
+	ReserveCategoryID         *int64
+	ReserveScheduledPaymentID *int64
+}
+
+type CardPaymentInput struct {
+	AmountCents int64
+	// Qué deuda de la tarjeta se salda.
+	Currency domain.Currency
+	Date     string
+	Note     *string
+	// Cuenta de la que sale el dinero (opcional).
+	FromAccountID *int64
+	// Cuánto baja la cuenta origen, en su moneda. Obligatorio solo si su
+	// moneda es distinta a la de la deuda.
+	FromAmountCents *int64
 }
 
 type DepositInput struct {
@@ -70,7 +104,22 @@ type AccountService interface {
 	Detail(ctx context.Context, userID, id int64, month string) (*domain.AccountDetail, error)
 	Save(ctx context.Context, userID int64, id *int64, in AccountInput) (int64, error)
 	Delete(ctx context.Context, userID, id int64) error
+
+	// Incomes son los ingresos del mes, del más nuevo al más antiguo.
+	Incomes(ctx context.Context, userID int64, month string) ([]domain.DepositView, error)
+	GetIncome(ctx context.Context, userID, id int64) (*domain.DepositView, error)
+	SaveIncome(ctx context.Context, userID int64, id *int64, in IncomeInput) (int64, error)
+	// SettleReserves registra como gasto los ingresos guardados cuya fecha ya
+	// llegó (hasta date inclusive). Devuelve cuántos liquidó; repetirlo no duplica.
+	SettleReserves(ctx context.Context, userID int64, date string) (int, error)
+	// SettleAllReserves hace lo mismo para todos los usuarios (tarea programada
+	// del servidor). Si falla un usuario sigue con los demás y devuelve el error.
+	SettleAllReserves(ctx context.Context, date string) (int, error)
+	// PayCard registra un pago a la tarjeta y, si se indica, lo descuenta de la cuenta origen.
+	PayCard(ctx context.Context, userID, cardID int64, in CardPaymentInput) (int64, error)
+	// AddDeposit es la entrada antigua: un ingreso, o un pago en soles si la cuenta es tarjeta.
 	AddDeposit(ctx context.Context, userID, accountID int64, in DepositInput) (int64, error)
+	// DeleteDeposit elimina un ingreso o un pago de tarjeta.
 	DeleteDeposit(ctx context.Context, userID, id int64) error
 }
 
@@ -82,6 +131,8 @@ type SplitInput struct {
 type ExpenseInput struct {
 	Title       string
 	AmountCents int64
+	// Solo se usa sin cuenta o con tarjeta de crédito; si no, manda la moneda de la cuenta.
+	Currency    domain.Currency
 	Date        string
 	CategoryID  *int64
 	AccountID   *int64
@@ -139,9 +190,10 @@ type ScheduleService interface {
 }
 
 type StatsService interface {
-	MonthlyTotals(ctx context.Context, userID int64, month string, count int) ([]domain.MonthTotal, error)
-	Categories(ctx context.Context, userID int64, month string) ([]domain.CategoryTotal, error)
-	People(ctx context.Context, userID int64, month string) ([]domain.PersonMonthSummary, error)
+	// Los totales nunca mezclan monedas: currency vacía = soles.
+	MonthlyTotals(ctx context.Context, userID int64, month string, count int, currency domain.Currency) ([]domain.MonthTotal, error)
+	Categories(ctx context.Context, userID int64, month string, currency domain.Currency) ([]domain.CategoryTotal, error)
+	People(ctx context.Context, userID int64, month string, currency domain.Currency) ([]domain.PersonMonthSummary, error)
 }
 
 type BackupService interface {

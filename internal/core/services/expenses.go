@@ -95,8 +95,24 @@ func (s *ExpenseService) apply(ctx context.Context, e *domain.Expense, in ports.
 	if err := domain.ValidateDate("date", in.Date); err != nil {
 		return err
 	}
-	if err := s.refs.check(ctx, userID, in.CategoryID, in.AccountID); err != nil {
+	account, err := s.refs.resolve(ctx, userID, in.CategoryID, in.AccountID)
+	if err != nil {
 		return err
+	}
+	// La moneda la decide la cuenta; solo se elige sin cuenta o con tarjeta.
+	// Si no viene (al editar, o desde una app antigua) se conserva la del gasto.
+	currency := in.Currency
+	if currency == "" {
+		currency = e.Currency
+	}
+	if account != nil {
+		if currency, err = account.CurrencyFor(currency); err != nil {
+			return err
+		}
+	} else if currency == "" {
+		currency = domain.CurrencyPEN
+	} else if !currency.Valid() {
+		return domain.Invalid("currency", "moneda inválida")
 	}
 
 	people, err := s.people.List(ctx, userID)
@@ -136,7 +152,7 @@ func (s *ExpenseService) apply(ctx context.Context, e *domain.Expense, in ports.
 		return domain.Invalid("splits", "la suma de las partes debe ser igual al total")
 	}
 
-	e.Title, e.AmountCents, e.Date = title, in.AmountCents, in.Date
+	e.Title, e.AmountCents, e.Currency, e.Date = title, in.AmountCents, currency, in.Date
 	e.CategoryID, e.AccountID = in.CategoryID, in.AccountID
 	e.Note, e.IsRecurring = domain.CleanNote(in.Note), in.IsRecurring
 	e.Splits = splits
@@ -182,7 +198,7 @@ func (s *ExpenseService) CopyRecurring(ctx context.Context, userID int64, fromMo
 				return err
 			}
 			in := ports.ExpenseInput{
-				Title: src.Title, AmountCents: src.AmountCents, Date: date,
+				Title: src.Title, AmountCents: src.AmountCents, Currency: src.Currency, Date: date,
 				CategoryID: src.CategoryID, AccountID: src.AccountID, Note: src.Note, IsRecurring: true,
 			}
 			var sum int64

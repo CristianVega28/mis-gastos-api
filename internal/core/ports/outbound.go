@@ -48,9 +48,31 @@ type AccountRepository interface {
 	// Delete elimina la cuenta y sus ingresos; sus gastos quedan sin cuenta.
 	Delete(ctx context.Context, userID, id int64) error
 
-	AddDeposit(ctx context.Context, d *domain.AccountDeposit) error
+	// UsersWithDueReserves devuelve los usuarios con ingresos guardados
+	// pendientes que vencen hasta date (inclusive).
+	UsersWithDueReserves(ctx context.Context, date string) ([]int64, error)
+	// HasMovements indica si la cuenta tiene gastos, ingresos o pagos.
+	HasMovements(ctx context.Context, userID, id int64) (bool, error)
+
+	GetDeposit(ctx context.Context, userID, id int64) (*domain.AccountDeposit, error)
+	// SaveDeposit crea si ID == 0, si no actualiza.
+	SaveDeposit(ctx context.Context, d *domain.AccountDeposit) error
 	DeleteDeposit(ctx context.Context, userID, id int64) error
-	ListDeposits(ctx context.Context, userID, accountID int64) ([]domain.AccountDeposit, error)
+	// FindDeposits devuelve ingresos y pagos, del más nuevo al más antiguo.
+	FindDeposits(ctx context.Context, userID int64, filter DepositFilter) ([]domain.AccountDeposit, error)
+}
+
+type DepositFilter struct {
+	// Cuenta que recibió el dinero.
+	AccountID *int64
+	// Cuenta de la que salió un pago de tarjeta.
+	FromAccountID *int64
+	// Vacío = todos.
+	Kind domain.DepositKind
+	// Rango de fechas inclusivo (YYYY-MM-DD); vacío = sin límite.
+	From, To string
+	// Solo ingresos guardados pendientes que vencen hasta esta fecha (inclusive).
+	ReserveDueBy string
 }
 
 type ExpenseRepository interface {
@@ -95,11 +117,11 @@ type ScheduleRepository interface {
 // ReportRepository son consultas de solo lectura con agregados (saldos, totales).
 type ReportRepository interface {
 	AccountSummaries(ctx context.Context, userID int64, monthFrom, monthTo string, accountID *int64) ([]domain.AccountSummary, error)
-	MonthlyTotals(ctx context.Context, userID int64, from, to string) ([]domain.MonthTotal, error)
-	CategoryBreakdown(ctx context.Context, userID int64, from, to string) ([]domain.CategoryTotal, error)
-	PeopleMonthSummary(ctx context.Context, userID int64, from, to string) ([]domain.PersonMonthSummary, error)
-	// PendingSplitsByPerson: partes no pagadas por persona.
-	PendingSplitsByPerson(ctx context.Context, userID int64) (map[int64]int64, error)
+	MonthlyTotals(ctx context.Context, userID int64, from, to string, currency domain.Currency) ([]domain.MonthTotal, error)
+	CategoryBreakdown(ctx context.Context, userID int64, from, to string, currency domain.Currency) ([]domain.CategoryTotal, error)
+	PeopleMonthSummary(ctx context.Context, userID int64, from, to string, currency domain.Currency) ([]domain.PersonMonthSummary, error)
+	// PendingSplitsByPerson: partes no pagadas por persona y moneda.
+	PendingSplitsByPerson(ctx context.Context, userID int64) (map[int64]map[domain.Currency]int64, error)
 	// DebtRemainingByPerson: saldo pendiente de deudas por persona y dirección.
 	DebtRemainingByPerson(ctx context.Context, userID int64) (map[int64]map[domain.DebtDirection]int64, error)
 	PersonSplits(ctx context.Context, userID, personID int64) ([]domain.PersonSplitRow, error)

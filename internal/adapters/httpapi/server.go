@@ -137,6 +137,11 @@ func month(c *gin.Context) string {
 	return c.DefaultQuery("month", time.Now().Format(domain.MonthLayout))
 }
 
+// currency lee ?currency=PEN|USD (vacío = soles; lo valida el servicio).
+func currency(c *gin.Context) domain.Currency {
+	return domain.Currency(c.Query("currency"))
+}
+
 // ─── Middleware ────────────────────────────────────────────────────────────
 
 const userIDKey = "userID"

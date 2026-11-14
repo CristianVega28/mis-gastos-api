@@ -164,7 +164,33 @@ func (r AccountRepo) Delete(ctx context.Context, userID, id int64) error {
 	return deleted(r.conn(ctx).Where("user_id = ? AND id = ?", userID, id).Delete(&Account{}))
 }
 
-func (r AccountRepo) AddDeposit(ctx context.Context, d *domain.AccountDeposit) error {
+func (r AccountRepo) UsersWithDueReserves(ctx context.Context, date string) ([]int64, error) {
+	var ids []int64
+	err := r.conn(ctx).Model(&AccountDeposit{}).
+		Where("reserve_status = ? AND reserve_due_date <= ?", string(domain.ReservePending), date).
+		Distinct().Order("user_id").Pluck("user_id", &ids).Error
+	return ids, err
+}
+
+func (r AccountRepo) HasMovements(ctx context.Context, userID, id int64) (bool, error) {
+	var has bool
+	err := r.conn(ctx).Raw(`
+SELECT EXISTS (SELECT 1 FROM expenses WHERE user_id = @user AND account_id = @id)
+    OR EXISTS (SELECT 1 FROM account_deposits WHERE user_id = @user AND (account_id = @id OR from_account_id = @id))`,
+		map[string]any{"user": userID, "id": id}).Scan(&has).Error
+	return has, err
+}
+
+func (r AccountRepo) GetDeposit(ctx context.Context, userID, id int64) (*domain.AccountDeposit, error) {
+	var m AccountDeposit
+	if err := r.conn(ctx).Where("user_id = ? AND id = ?", userID, id).First(&m).Error; err != nil {
+		return nil, notFound(err)
+	}
+	d := m.domain()
+	return &d, nil
+}
+
+func (r AccountRepo) SaveDeposit(ctx context.Context, d *domain.AccountDeposit) error {
 	m := depositModel(d)
 	if err := save(r.conn(ctx), &m); err != nil {
 		return err
@@ -177,12 +203,28 @@ func (r AccountRepo) DeleteDeposit(ctx context.Context, userID, id int64) error 
 	return deleted(r.conn(ctx).Where("user_id = ? AND id = ?", userID, id).Delete(&AccountDeposit{}))
 }
 
-func (r AccountRepo) ListDeposits(ctx context.Context, userID, accountID int64) ([]domain.AccountDeposit, error) {
+func (r AccountRepo) FindDeposits(ctx context.Context, userID int64, f ports.DepositFilter) ([]domain.AccountDeposit, error) {
+	q := r.conn(ctx).Where("user_id = ?", userID)
+	if f.AccountID != nil {
+		q = q.Where("account_id = ?", *f.AccountID)
+	}
+	if f.FromAccountID != nil {
+		q = q.Where("from_account_id = ?", *f.FromAccountID)
+	}
+	if f.Kind != "" {
+		q = q.Where("kind = ?", string(f.Kind))
+	}
+	if f.From != "" {
+		q = q.Where("date >= ?", f.From)
+	}
+	if f.To != "" {
+		q = q.Where("date <= ?", f.To)
+	}
+	if f.ReserveDueBy != "" {
+		q = q.Where("reserve_status = ? AND reserve_due_date <= ?", string(domain.ReservePending), f.ReserveDueBy)
+	}
 	var rows []AccountDeposit
-	err := r.conn(ctx).
-		Where("user_id = ? AND account_id = ?", userID, accountID).
-		Order("date DESC, id DESC").
-		Find(&rows).Error
+	err := q.Order("date DESC, id DESC").Find(&rows).Error
 	return mapAll(rows, AccountDeposit.domain), err
 }
 

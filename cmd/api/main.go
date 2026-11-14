@@ -15,9 +15,14 @@ import (
 
 	"github.com/joho/godotenv"
 
+	// Zonas horarias dentro del binario: la imagen del contenedor puede no traerlas.
+	_ "time/tzdata"
+
 	"github.com/misgastos/backend/internal/adapters/httpapi"
 	"github.com/misgastos/backend/internal/adapters/postgres"
 	"github.com/misgastos/backend/internal/adapters/security"
+	"github.com/misgastos/backend/internal/core/domain"
+	"github.com/misgastos/backend/internal/core/ports"
 	"github.com/misgastos/backend/internal/core/services"
 )
 
@@ -28,6 +33,10 @@ type config struct {
 	TokenTTL    time.Duration
 	CORSOrigins []string
 	Debug       bool
+	// Zona horaria con la que el servidor decide qué día es hoy (tareas programadas).
+	Location *time.Location
+	// Cada cuánto se revisan los ingresos guardados que ya vencieron.
+	ReservesInterval time.Duration
 }
 
 func env(key, fallback string) string {
@@ -46,6 +55,14 @@ func loadConfig() (config, error) {
 	if err != nil {
 		return config{}, errors.New("TOKEN_TTL inválido (ej: 720h)")
 	}
+	loc, err := time.LoadLocation(env("APP_TIMEZONE", "America/Lima"))
+	if err != nil {
+		return config{}, errors.New("APP_TIMEZONE inválida (ej: America/Lima)")
+	}
+	interval, err := time.ParseDuration(env("RESERVES_INTERVAL", "15m"))
+	if err != nil || interval <= 0 {
+		return config{}, errors.New("RESERVES_INTERVAL inválido (ej: 15m)")
+	}
 	cfg := config{
 		Port:        env("PORT", "8080"),
 		DatabaseURL: os.Getenv("DATABASE_URL"),
@@ -53,6 +70,7 @@ func loadConfig() (config, error) {
 		TokenTTL:    ttl,
 		CORSOrigins: strings.Split(env("CORS_ORIGINS", "*"), ","),
 		Debug:       os.Getenv("DEBUG") == "true",
+		Location:    loc, ReservesInterval: interval,
 	}
 	if cfg.DatabaseURL == "" {
 		return cfg, errors.New("falta DATABASE_URL (copia backend/.env.example a backend/.env)")
@@ -102,11 +120,12 @@ func run() error {
 
 	// ─── Núcleo ────────────────────────────────────────────────────────────
 	expenseService := services.NewExpenseService(store, expenses, people, categories, accounts)
+	accountService := services.NewAccountService(store, accounts, reports, schedule, expenseService)
 	svc := httpapi.Services{
 		Auth:       services.NewAuthService(store, users, people, categories, security.BcryptHasher{}, tokens),
 		People:     services.NewPeopleService(people, expenses, reports),
 		Categories: services.NewCategoryService(categories),
-		Accounts:   services.NewAccountService(accounts, expenses, reports, categories, people),
+		Accounts:   accountService,
 		Expenses:   expenseService,
 		Debts:      services.NewDebtService(store, debts, people, reports),
 		Schedule:   services.NewScheduleService(store, schedule, expenseService),
@@ -123,6 +142,11 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// ─── Tareas programadas ────────────────────────────────────────────────
+	// Corre en este mismo proceso y se detiene con ctx al apagar.
+	go settleReservesLoop(ctx, accountService, cfg.Location, cfg.ReservesInterval)
+
 	errCh := make(chan error, 1)
 	go func() {
 		slog.Info("API escuchando", "port", cfg.Port)
@@ -141,4 +165,34 @@ func run() error {
 		return srv.Shutdown(shutdownCtx)
 	}
 	return nil
+}
+
+// settleReservesLoop registra como gasto los ingresos guardados cuyo día ya
+// llegó, para todos los usuarios: una vez al arrancar y luego cada interval.
+// Así el gasto aparece aunque nadie abra la app (que también lo pide al
+// abrirse). Procesa todo lo vencido hasta hoy, de modo que si la API estuvo
+// caída se pone al día sola, y repetirlo no duplica nada.
+func settleReservesLoop(ctx context.Context, accounts ports.AccountService, loc *time.Location, interval time.Duration) {
+	settle := func() {
+		today := time.Now().In(loc).Format(domain.DateLayout)
+		n, err := accounts.SettleAllReserves(ctx, today)
+		if err != nil {
+			slog.Error("liquidar ingresos guardados", "err", err, "date", today)
+		}
+		if n > 0 {
+			slog.Info("ingresos guardados registrados como gasto", "count", n, "date", today)
+		}
+	}
+	settle()
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			settle()
+		}
+	}
 }

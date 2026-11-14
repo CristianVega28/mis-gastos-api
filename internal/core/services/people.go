@@ -45,7 +45,8 @@ func (s *PeopleService) Balances(ctx context.Context, userID int64) ([]domain.Pe
 		}
 		// Lo que "Yo" tengo asignado no es una deuda con nadie.
 		if !p.IsMe {
-			b.PendingSplits = pending[p.ID]
+			b.PendingSplits = pending[p.ID][domain.CurrencyPEN]
+			b.PendingSplitsUsd = pending[p.ID][domain.CurrencyUSD]
 		}
 		out[i] = b
 	}

@@ -32,17 +32,25 @@ type refs struct {
 }
 
 func (r refs) check(ctx context.Context, userID int64, categoryID, accountID *int64) error {
+	_, err := r.resolve(ctx, userID, categoryID, accountID)
+	return err
+}
+
+// resolve es check y además devuelve la cuenta (nil si no se indicó).
+func (r refs) resolve(ctx context.Context, userID int64, categoryID, accountID *int64) (*domain.Account, error) {
 	if categoryID != nil {
 		if _, err := r.categories.Get(ctx, userID, *categoryID); err != nil {
-			return asInvalid(err, "categoryId", "la categoría no existe")
+			return nil, asInvalid(err, "categoryId", "la categoría no existe")
 		}
 	}
-	if accountID != nil {
-		if _, err := r.accounts.Get(ctx, userID, *accountID); err != nil {
-			return asInvalid(err, "accountId", "la cuenta no existe")
-		}
+	if accountID == nil {
+		return nil, nil
 	}
-	return nil
+	account, err := r.accounts.Get(ctx, userID, *accountID)
+	if err != nil {
+		return nil, asInvalid(err, "accountId", "la cuenta no existe")
+	}
+	return account, nil
 }
 
 // asInvalid convierte un ErrNotFound de una referencia en un error de validación.

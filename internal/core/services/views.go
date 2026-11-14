@@ -58,6 +58,22 @@ func (c *catalog) expenseView(e domain.Expense) domain.ExpenseView {
 	}
 }
 
+func (c *catalog) depositView(d domain.AccountDeposit) domain.DepositView {
+	return domain.DepositView{
+		AccountDeposit: d,
+		Account:        c.accounts[d.AccountID],
+		FromAccount:    lookup(c.accounts, d.FromAccountID),
+	}
+}
+
+func (c *catalog) depositViews(list []domain.AccountDeposit) []domain.DepositView {
+	out := make([]domain.DepositView, len(list))
+	for i, d := range list {
+		out[i] = c.depositView(d)
+	}
+	return out
+}
+
 func (c *catalog) expenseViews(list []domain.Expense) []domain.ExpenseView {
 	out := make([]domain.ExpenseView, len(list))
 	for i, e := range list {

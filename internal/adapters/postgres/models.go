@@ -46,7 +46,10 @@ type Account struct {
 	Type                string `gorm:"not null;default:debit"`
 	Color               string `gorm:"not null"`
 	InitialBalanceCents int64  `gorm:"not null;default:0"`
-	CreatedAt           time.Time
+	// Vacía solo en filas anteriores a las monedas: Migrate las completa.
+	Currency               string `gorm:"not null;default:''"`
+	InitialBalanceUsdCents int64  `gorm:"not null;default:0"`
+	CreatedAt              time.Time
 }
 
 type AccountDeposit struct {
@@ -54,10 +57,27 @@ type AccountDeposit struct {
 	UserID      int64     `gorm:"not null;index"`
 	User        *User     `gorm:"constraint:OnDelete:CASCADE"`
 	AccountID   int64     `gorm:"not null;index"`
-	Account     *Account  `gorm:"constraint:OnDelete:CASCADE"`
+	Account     *Account  `gorm:"foreignKey:AccountID;constraint:OnDelete:CASCADE"`
 	AmountCents int64     `gorm:"not null"`
 	Date        time.Time `gorm:"type:date;not null"`
 	Note        *string
+	// Vacío solo en filas anteriores a los ingresos con tipo: Migrate las completa.
+	Kind            string   `gorm:"not null;default:''"`
+	Title           string   `gorm:"not null;default:''"`
+	Source          string   `gorm:"not null;default:other"`
+	Currency        string   `gorm:"not null;default:PEN"`
+	FromAccountID   *int64   `gorm:"index"`
+	FromAccount     *Account `gorm:"foreignKey:FromAccountID;constraint:OnDelete:SET NULL"`
+	FromAmountCents *int64
+
+	ReserveStatus             string            `gorm:"not null;default:'';index"`
+	ReserveDueDate            *time.Time        `gorm:"type:date"`
+	ReserveCategoryID         *int64            `gorm:"index"`
+	ReserveCategory           *Category         `gorm:"foreignKey:ReserveCategoryID;constraint:OnDelete:SET NULL"`
+	ReserveScheduledPaymentID *int64            `gorm:"index"`
+	ReserveScheduledPayment   *ScheduledPayment `gorm:"foreignKey:ReserveScheduledPaymentID;constraint:OnDelete:SET NULL"`
+	ReserveExpenseID          *int64            `gorm:"index"`
+	ReserveExpense            *Expense          `gorm:"foreignKey:ReserveExpenseID;constraint:OnDelete:SET NULL"`
 }
 
 type ScheduledPayment struct {
@@ -90,6 +110,8 @@ type Expense struct {
 	IsRecurring        bool              `gorm:"not null;default:false"`
 	ScheduledPaymentID *int64            `gorm:"index"`
 	ScheduledPayment   *ScheduledPayment `gorm:"constraint:OnDelete:SET NULL"`
+	Currency           string            `gorm:"not null;default:PEN"`
+	FromReserve        bool              `gorm:"not null;default:false"`
 	CreatedAt          time.Time
 }
 
@@ -187,26 +209,38 @@ func categoryModel(c *domain.Category) Category {
 func (m Account) domain() domain.Account {
 	return domain.Account{
 		ID: m.ID, UserID: m.UserID, Name: m.Name, Type: domain.AccountType(m.Type), Color: m.Color,
-		InitialBalanceCents: m.InitialBalanceCents, CreatedAt: m.CreatedAt,
+		Currency: domain.Currency(m.Currency), InitialBalanceCents: m.InitialBalanceCents,
+		InitialBalanceUsdCents: m.InitialBalanceUsdCents, CreatedAt: m.CreatedAt,
 	}
 }
 
 func accountModel(a *domain.Account) Account {
 	return Account{
 		ID: a.ID, UserID: a.UserID, Name: a.Name, Type: string(a.Type), Color: a.Color,
-		InitialBalanceCents: a.InitialBalanceCents, CreatedAt: a.CreatedAt,
+		Currency: string(a.Currency), InitialBalanceCents: a.InitialBalanceCents,
+		InitialBalanceUsdCents: a.InitialBalanceUsdCents, CreatedAt: a.CreatedAt,
 	}
 }
 
 func (m AccountDeposit) domain() domain.AccountDeposit {
 	return domain.AccountDeposit{
-		ID: m.ID, UserID: m.UserID, AccountID: m.AccountID, AmountCents: m.AmountCents, Date: fromDate(m.Date), Note: m.Note,
+		ID: m.ID, UserID: m.UserID, AccountID: m.AccountID, Kind: domain.DepositKind(m.Kind),
+		Title: m.Title, Source: m.Source, AmountCents: m.AmountCents, Currency: domain.Currency(m.Currency),
+		Date: fromDate(m.Date), Note: m.Note, FromAccountID: m.FromAccountID, FromAmountCents: m.FromAmountCents,
+		ReserveStatus: domain.ReserveStatus(m.ReserveStatus), ReserveDueDate: fromDatePtr(m.ReserveDueDate),
+		ReserveCategoryID: m.ReserveCategoryID, ReserveScheduledPaymentID: m.ReserveScheduledPaymentID,
+		ReserveExpenseID: m.ReserveExpenseID,
 	}
 }
 
 func depositModel(d *domain.AccountDeposit) AccountDeposit {
 	return AccountDeposit{
-		ID: d.ID, UserID: d.UserID, AccountID: d.AccountID, AmountCents: d.AmountCents, Date: toDate(d.Date), Note: d.Note,
+		ID: d.ID, UserID: d.UserID, AccountID: d.AccountID, Kind: string(d.Kind),
+		Title: d.Title, Source: d.Source, AmountCents: d.AmountCents, Currency: string(d.Currency),
+		Date: toDate(d.Date), Note: d.Note, FromAccountID: d.FromAccountID, FromAmountCents: d.FromAmountCents,
+		ReserveStatus: string(d.ReserveStatus), ReserveDueDate: toDatePtr(d.ReserveDueDate),
+		ReserveCategoryID: d.ReserveCategoryID, ReserveScheduledPaymentID: d.ReserveScheduledPaymentID,
+		ReserveExpenseID: d.ReserveExpenseID,
 	}
 }
 
@@ -226,17 +260,19 @@ func scheduledModel(s *domain.ScheduledPayment) ScheduledPayment {
 
 func (m Expense) domain() domain.Expense {
 	return domain.Expense{
-		ID: m.ID, UserID: m.UserID, Title: m.Title, AmountCents: m.AmountCents, Date: fromDate(m.Date),
+		ID: m.ID, UserID: m.UserID, Title: m.Title, AmountCents: m.AmountCents,
+		Currency: domain.Currency(m.Currency), Date: fromDate(m.Date),
 		CategoryID: m.CategoryID, AccountID: m.AccountID, Note: m.Note, IsRecurring: m.IsRecurring,
-		ScheduledPaymentID: m.ScheduledPaymentID, CreatedAt: m.CreatedAt,
+		ScheduledPaymentID: m.ScheduledPaymentID, FromReserve: m.FromReserve, CreatedAt: m.CreatedAt,
 	}
 }
 
 func expenseModel(e *domain.Expense) Expense {
 	return Expense{
-		ID: e.ID, UserID: e.UserID, Title: e.Title, AmountCents: e.AmountCents, Date: toDate(e.Date),
+		ID: e.ID, UserID: e.UserID, Title: e.Title, AmountCents: e.AmountCents,
+		Currency: string(e.Currency), Date: toDate(e.Date),
 		CategoryID: e.CategoryID, AccountID: e.AccountID, Note: e.Note, IsRecurring: e.IsRecurring,
-		ScheduledPaymentID: e.ScheduledPaymentID, CreatedAt: e.CreatedAt,
+		ScheduledPaymentID: e.ScheduledPaymentID, FromReserve: e.FromReserve, CreatedAt: e.CreatedAt,
 	}
 }
 

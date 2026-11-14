@@ -97,17 +97,6 @@ func (s *BackupService) Import(ctx context.Context, userID int64, b *domain.Back
 			}
 			accounts[old] = a.ID
 		}
-		for _, d := range b.AccountDeposits {
-			accountID, ok := accounts[d.AccountID]
-			if !ok {
-				continue
-			}
-			d.ID, d.UserID, d.AccountID = 0, userID, accountID
-			if err := s.accounts.AddDeposit(ctx, &d); err != nil {
-				return err
-			}
-		}
-
 		schedule := idMap{}
 		for _, p := range b.ScheduledPayments {
 			old := p.ID
@@ -128,6 +117,7 @@ func (s *BackupService) Import(ctx context.Context, userID int64, b *domain.Back
 			sp.ID, sp.UserID, sp.PersonID = 0, userID, personID
 			splitsByExpense[sp.ExpenseID] = append(splitsByExpense[sp.ExpenseID], sp)
 		}
+		expenseIDs := idMap{}
 		for _, e := range b.Expenses {
 			old := e.ID
 			e.ID, e.UserID = 0, userID
@@ -135,6 +125,27 @@ func (s *BackupService) Import(ctx context.Context, userID int64, b *domain.Back
 			e.ScheduledPaymentID = schedule.ref(e.ScheduledPaymentID)
 			e.Splits = splitsByExpense[old]
 			if err := s.expenses.Save(ctx, &e); err != nil {
+				return err
+			}
+			expenseIDs[old] = e.ID
+		}
+
+		// Los ingresos van después de los gastos y del cronograma: un ingreso
+		// guardado puede apuntar a ambos.
+		for _, d := range b.AccountDeposits {
+			accountID, ok := accounts[d.AccountID]
+			if !ok {
+				continue
+			}
+			d.ID, d.UserID, d.AccountID = 0, userID, accountID
+			// Si la cuenta origen no vino en el respaldo, el pago queda sin origen.
+			if d.FromAccountID = accounts.ref(d.FromAccountID); d.FromAccountID == nil {
+				d.FromAmountCents = nil
+			}
+			d.ReserveCategoryID = categories.ref(d.ReserveCategoryID)
+			d.ReserveScheduledPaymentID = schedule.ref(d.ReserveScheduledPaymentID)
+			d.ReserveExpenseID = expenseIDs.ref(d.ReserveExpenseID)
+			if err := s.accounts.SaveDeposit(ctx, &d); err != nil {
 				return err
 			}
 		}

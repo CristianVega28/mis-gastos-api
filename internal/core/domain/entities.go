@@ -51,41 +51,125 @@ func (t AccountType) Valid() bool {
 	return false
 }
 
+// Currency es la moneda de una cuenta o de un movimiento.
+type Currency string
+
+const (
+	CurrencyPEN Currency = "PEN"
+	CurrencyUSD Currency = "USD"
+)
+
+func (c Currency) Valid() bool { return c == CurrencyPEN || c == CurrencyUSD }
+
 type Account struct {
 	ID     int64       `json:"id"`
 	UserID int64       `json:"-"`
 	Name   string      `json:"name"`
 	Type   AccountType `json:"type"`
 	Color  string      `json:"color"`
-	// Saldo con el que parte la cuenta (en tarjetas de crédito, el cupo disponible).
-	InitialBalanceCents int64     `json:"initialBalanceCents"`
-	CreatedAt           time.Time `json:"createdAt"`
+	// Moneda de la cuenta. Las tarjetas de crédito llevan dos saldos (soles y
+	// dólares) y aquí guardan siempre PEN.
+	Currency Currency `json:"currency"`
+	// Saldo con el que parte la cuenta. En tarjetas de crédito es la deuda
+	// inicial en soles, en negativo.
+	InitialBalanceCents int64 `json:"initialBalanceCents"`
+	// Solo tarjetas de crédito: deuda inicial en dólares, en negativo.
+	InitialBalanceUsdCents int64     `json:"initialBalanceUsdCents"`
+	CreatedAt              time.Time `json:"createdAt"`
 }
 
-// AccountDeposit es dinero que entra a una cuenta (sueldo, depósito o pago de la tarjeta).
+func (a Account) IsCredit() bool { return a.Type == AccountCredit }
+
+// CurrencyFor devuelve la moneda de un movimiento en la cuenta: la de la
+// cuenta, salvo en tarjetas de crédito, que aceptan soles y dólares.
+func (a Account) CurrencyFor(requested Currency) (Currency, error) {
+	if !a.IsCredit() {
+		return a.Currency, nil
+	}
+	if requested == "" {
+		return CurrencyPEN, nil
+	}
+	if !requested.Valid() {
+		return "", Invalid("currency", "moneda inválida")
+	}
+	return requested, nil
+}
+
+type DepositKind string
+
+const (
+	// DepositIncome es un ingreso (sueldo, venta, reembolso…).
+	DepositIncome DepositKind = "income"
+	// DepositCardPayment es un pago a una tarjeta de crédito.
+	DepositCardPayment DepositKind = "card_payment"
+)
+
+func (k DepositKind) Valid() bool { return k == DepositIncome || k == DepositCardPayment }
+
+// IncomeSources son los tipos de ingreso; cualquier otro valor se guarda como "other".
+var IncomeSources = []string{"salary", "freelance", "sale", "refund", "other"}
+
+// ReserveStatus indica si un ingreso está guardado para un pago futuro.
+type ReserveStatus string
+
+const (
+	// ReserveNone: ingreso normal.
+	ReserveNone ReserveStatus = ""
+	// ReservePending: el dinero está guardado hasta ReserveDueDate; no cuenta como disponible.
+	ReservePending ReserveStatus = "pending"
+	// ReserveUsed: llegó el día y ya se registró (o ya existía) el gasto.
+	ReserveUsed ReserveStatus = "used"
+)
+
+func (s ReserveStatus) Valid() bool {
+	return s == ReserveNone || s == ReservePending || s == ReserveUsed
+}
+
+// AccountDeposit es dinero que entra a una cuenta: un ingreso o un pago de tarjeta.
 type AccountDeposit struct {
-	ID          int64   `json:"id"`
-	UserID      int64   `json:"-"`
-	AccountID   int64   `json:"accountId"`
-	AmountCents int64   `json:"amountCents"`
-	Date        string  `json:"date"`
-	Note        *string `json:"note"`
+	ID          int64       `json:"id"`
+	UserID      int64       `json:"-"`
+	AccountID   int64       `json:"accountId"`
+	Kind        DepositKind `json:"kind"`
+	Title       string      `json:"title"`
+	Source      string      `json:"source"`
+	AmountCents int64       `json:"amountCents"`
+	Currency    Currency    `json:"currency"`
+	Date        string      `json:"date"`
+	Note        *string     `json:"note"`
+	// Pago de tarjeta: cuenta de la que salió el dinero y cuánto bajó, en la
+	// moneda de esa cuenta (puede diferir de AmountCents si las monedas no coinciden).
+	FromAccountID   *int64 `json:"fromAccountId"`
+	FromAmountCents *int64 `json:"fromAmountCents"`
+
+	// Ingreso guardado para un pago: el día ReserveDueDate se registra solo
+	// como gasto desde la cuenta (con ReserveCategoryID y, si corresponde,
+	// como pago del cronograma ReserveScheduledPaymentID).
+	ReserveStatus             ReserveStatus `json:"reserveStatus"`
+	ReserveDueDate            *string       `json:"reserveDueDate"`
+	ReserveCategoryID         *int64        `json:"reserveCategoryId"`
+	ReserveScheduledPaymentID *int64        `json:"reserveScheduledPaymentId"`
+	// Gasto que se creó al usar el guardado.
+	ReserveExpenseID *int64 `json:"reserveExpenseId"`
 }
 
 type Expense struct {
-	ID          int64   `json:"id"`
-	UserID      int64   `json:"-"`
-	Title       string  `json:"title"`
-	AmountCents int64   `json:"amountCents"`
-	Date        string  `json:"date"`
-	CategoryID  *int64  `json:"categoryId"`
-	AccountID   *int64  `json:"accountId"`
-	Note        *string `json:"note"`
-	IsRecurring bool    `json:"isRecurring"`
+	ID          int64    `json:"id"`
+	UserID      int64    `json:"-"`
+	Title       string   `json:"title"`
+	AmountCents int64    `json:"amountCents"`
+	Currency    Currency `json:"currency"`
+	Date        string   `json:"date"`
+	CategoryID  *int64   `json:"categoryId"`
+	AccountID   *int64   `json:"accountId"`
+	Note        *string  `json:"note"`
+	IsRecurring bool     `json:"isRecurring"`
 	// Pago del cronograma que este gasto deja pagado en su mes.
-	ScheduledPaymentID *int64         `json:"scheduledPaymentId"`
-	CreatedAt          time.Time      `json:"createdAt"`
-	Splits             []ExpenseSplit `json:"-"`
+	ScheduledPaymentID *int64 `json:"scheduledPaymentId"`
+	// Pagado con dinero que estaba guardado para este pago (ver AccountDeposit).
+	FromReserve bool           `json:"fromReserve"`
+	CreatedAt   time.Time      `json:"createdAt"`
+	Splits      []ExpenseSplit `json:"-"`
 }
 
 type ExpenseSplit struct {

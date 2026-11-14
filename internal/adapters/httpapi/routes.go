@@ -122,8 +122,48 @@ func (s *Server) routes(r *gin.Engine) {
 	accounts.POST("", handle(create(s.svc.Accounts.Save)))
 	accounts.PUT("/:id", handle(update(s.svc.Accounts.Save)))
 	accounts.DELETE("/:id", handle(remove(s.svc.Accounts.Delete)))
+	accounts.POST("/:id/payments", handle(func(c *gin.Context) (any, error) {
+		cardID, err := pathID(c)
+		if err != nil {
+			return nil, err
+		}
+		in, err := bind[ports.CardPaymentInput](c)
+		if err != nil {
+			return nil, err
+		}
+		id, err := s.svc.Accounts.PayCard(c.Request.Context(), userID(c), cardID, in)
+		return idBody{ID: id}, err
+	}))
+	auth.DELETE("/payments/:id", handle(remove(s.svc.Accounts.DeleteDeposit)))
+	// Entrada antigua (apps anteriores a los ingresos con pantalla propia).
 	accounts.POST("/:id/deposits", handle(createChild(s.svc.Accounts.AddDeposit)))
 	auth.DELETE("/deposits/:id", handle(remove(s.svc.Accounts.DeleteDeposit)))
+
+	// ─── Ingresos ──────────────────────────────────────────────────────────
+	incomes := auth.Group("/incomes")
+	incomes.GET("", handle(func(c *gin.Context) (any, error) {
+		return s.svc.Accounts.Incomes(c.Request.Context(), userID(c), month(c))
+	}))
+	incomes.GET("/:id", handle(func(c *gin.Context) (any, error) {
+		id, err := pathID(c)
+		if err != nil {
+			return nil, err
+		}
+		return s.svc.Accounts.GetIncome(c.Request.Context(), userID(c), id)
+	}))
+	incomes.POST("", handle(create(s.svc.Accounts.SaveIncome)))
+	incomes.PUT("/:id", handle(update(s.svc.Accounts.SaveIncome)))
+	incomes.DELETE("/:id", handle(remove(s.svc.Accounts.DeleteDeposit)))
+	// La app lo llama al abrirse con su fecha de hoy: registra como gasto los
+	// ingresos guardados cuyo día ya llegó.
+	auth.POST("/reserves/settle", handle(func(c *gin.Context) (any, error) {
+		body, err := bind[dateBody](c)
+		if err != nil {
+			return nil, err
+		}
+		n, err := s.svc.Accounts.SettleReserves(c.Request.Context(), userID(c), body.Date)
+		return gin.H{"settled": n}, err
+	}))
 
 	// ─── Gastos ────────────────────────────────────────────────────────────
 	expenses := auth.Group("/expenses")
@@ -212,13 +252,13 @@ func (s *Server) routes(r *gin.Engine) {
 		if err != nil {
 			return nil, domain.Invalid("count", "debe ser un número")
 		}
-		return s.svc.Stats.MonthlyTotals(c.Request.Context(), userID(c), month(c), count)
+		return s.svc.Stats.MonthlyTotals(c.Request.Context(), userID(c), month(c), count, currency(c))
 	}))
 	stats.GET("/categories", handle(func(c *gin.Context) (any, error) {
-		return s.svc.Stats.Categories(c.Request.Context(), userID(c), month(c))
+		return s.svc.Stats.Categories(c.Request.Context(), userID(c), month(c), currency(c))
 	}))
 	stats.GET("/people", handle(func(c *gin.Context) (any, error) {
-		return s.svc.Stats.People(c.Request.Context(), userID(c), month(c))
+		return s.svc.Stats.People(c.Request.Context(), userID(c), month(c), currency(c))
 	}))
 
 	// ─── Respaldo ──────────────────────────────────────────────────────────
