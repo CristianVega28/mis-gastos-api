@@ -97,7 +97,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	defer store.Close()
+	defer func() {
+		if err := store.Close(); err != nil {
+			slog.Error("error cerrando la base de datos", "err", err)
+		}
+	}()
 	if err := store.Migrate(); err != nil {
 		return err
 	}
