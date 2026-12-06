@@ -1,0 +1,13 @@
+version: "2"
+
+linters:
+  # "standard" incluye: errcheck, govet, ineffassign, staticcheck, unused
+  default: standard
+  enable:
+    - bodyclose
+    - unconvert
+  # misspell no se usa: solo entiende inglés y marca los comentarios en español.
+
+formatters:
+  enable:
+    - gofmt
